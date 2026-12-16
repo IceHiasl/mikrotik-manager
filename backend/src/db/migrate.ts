@@ -2584,6 +2584,28 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_floor_pin_device ON floor_plan_pins(device_
 CREATE UNIQUE INDEX IF NOT EXISTS uq_floor_pin_gateway ON floor_plan_pins(site_id, lower(gateway_address)) WHERE gateway_address IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_floor_pin_node ON floor_plan_pins(node_id) WHERE node_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_floor_pin_external ON floor_plan_pins(site_id, external_ref) WHERE external_ref IS NOT NULL;
+
+-- The LLDP neighbours an SNMP device reports (LLDP-MIB), as last read: which
+-- of its own ports each was heard on, and what it calls that port. The
+-- topology map names an SNMP switch's ports from these, and draws the links
+-- only it sees (services/topology/snmpLinks.ts). Replaced on every read.
+CREATE TABLE IF NOT EXISTS snmp_lldp_neighbors (
+  source_id          INTEGER NOT NULL REFERENCES client_ip_sources(id) ON DELETE CASCADE,
+  local_port_num     INTEGER NOT NULL,
+  local_port         TEXT NOT NULL,
+  local_port_desc    TEXT,
+  local_chassis_mac  VARCHAR(17),
+  chassis_mac        VARCHAR(17),
+  chassis_id         TEXT NOT NULL,
+  port_id            TEXT,
+  port_desc          TEXT,
+  sys_name           TEXT,
+  sys_desc           TEXT,
+  caps               TEXT,
+  mgmt_address       VARCHAR(45),
+  read_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_snmp_lldp_neighbors_source ON snmp_lldp_neighbors(source_id);
 `;
 
 const DEFAULT_SETTINGS = [

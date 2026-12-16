@@ -26,6 +26,7 @@ import { WALK_ROOTS, isLeftOut, type WalkRow } from '../utils/snmpWalkFile';
 import { enterpriseOf } from '../utils/snmpVendors';
 import { UNIFI_ENTERPRISE, UNIFI_WIFI, UNIFI_SYSTEM, GRANDSTREAM_ENTERPRISE, GWN, GWN_MODEL, grandstreamModel } from '../utils/snmpWireless';
 import { INFRA_MAC } from '../utils/clientPorts';
+import { lldpNeighbours, LLDP_WALK, LLDP_LOC_CHASSIS_SUBTYPE, LLDP_LOC_CHASSIS_ID, type LldpNeighbour } from '../utils/snmpLldp';
 import { alertService } from './AlertService';
 
 export type AuthProtocol = 'md5' | 'sha' | 'sha256' | 'sha512';
@@ -378,6 +379,40 @@ export async function storeGatewayNetworks(sourceId: number, nets: ReturnType<ty
   }
 }
 
+/**
+ * The device's LLDP neighbours (LLDP-MIB), for the topology map. Null when it
+ * doesn't publish the LLDP-MIB or the read failed: what was stored stays.
+ */
+export async function readLldp(c: SourceConfig): Promise<LldpNeighbour[] | null> {
+  const session = openSession(c);
+  const deadline = Date.now() + READ_BUDGET_MS;
+  const rows: { oid: string; value: Buffer }[] = [];
+  let failed = false;
+  try {
+    await getInto(session, [LLDP_LOC_CHASSIS_SUBTYPE, LLDP_LOC_CHASSIS_ID], rows);
+    for (const oid of LLDP_WALK) await walk(session, oid, rows, deadline).catch(() => { failed = true; });
+  } finally {
+    session.close();
+  }
+  // A walk that broke off part way would drop neighbours that are still there.
+  if (failed || !rows.some((r) => r.oid.startsWith('1.0.8802.'))) return null;
+  return lldpNeighbours(rows);
+}
+
+/** Store a source's LLDP neighbours, replacing what it reported before, in one statement. */
+export async function storeLldpNeighbours(sourceId: number, list: LldpNeighbour[]): Promise<void> {
+  const col = <K extends keyof LldpNeighbour>(k: K) => list.map((n) => n[k]);
+  await query(
+    `WITH gone AS (DELETE FROM snmp_lldp_neighbors WHERE source_id = $1)
+     INSERT INTO snmp_lldp_neighbors
+       (source_id, local_port_num, local_port, local_port_desc, local_chassis_mac, chassis_mac, chassis_id,
+        port_id, port_desc, sys_name, sys_desc, caps, mgmt_address, read_at)
+     SELECT $1, t.*, NOW() FROM unnest($2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+                                       $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[]) AS t`,
+    [sourceId, col('localPortNum'), col('localPort'), col('localPortDesc'), col('localChassisMac'), col('chassisMac'),
+      col('chassisId'), col('portId'), col('portDesc'), col('sysName'), col('sysDesc'), col('caps'), col('mgmtAddress')]);
+}
+
 /** How many of the site's clients an ARP table would give an address (new, or changed from an earlier SNMP read). */
 export async function wouldFill(siteId: number, map: Map<string, string>): Promise<number> {
   if (map.size === 0) return 0;
@@ -444,7 +479,14 @@ export async function runSource(r: SourceRow): Promise<{ found: number; filled: 
     if (!first?.id || first.id === r.id) {
       const status = readGatewayStatus(cfg, r.id);
       if (readsArp(r.role)) await status.catch(() => undefined); else await status;
-    } else await query(`DELETE FROM gateway_status WHERE source_id = $1`, [r.id]).catch(() => undefined);
+      // Its LLDP neighbours for the topology map, whatever its role: an
+      // access point speaks LLDP too. One that doesn't publish them keeps none.
+      const lldp = await readLldp(cfg).catch(() => null);
+      if (lldp) await storeLldpNeighbours(r.id, lldp).catch((e) => console.warn(`[client-ip-sources] ${logSafe(r.name || r.address)}: LLDP neighbours not stored: ${(e as Error).message}`));
+    } else {
+      await query(`DELETE FROM gateway_status WHERE source_id = $1`, [r.id]).catch(() => undefined);
+      await query(`DELETE FROM snmp_lldp_neighbors WHERE source_id = $1`, [r.id]).catch(() => undefined);
+    }
     await query(`UPDATE client_ip_sources SET last_run_at = NOW(), last_found = $2, last_filled = $3, last_error = NULL WHERE id = $1`,
       [r.id, map.size, filled]);
     if (filled > 0) console.log(`[client-ip-sources] ${logSafe(r.name || r.address)}: ${map.size} ARP entries, ${filled} client address(es) filled`);
