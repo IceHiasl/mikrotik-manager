@@ -521,3 +521,45 @@ describe('mergeCables: tunnels from their settings (#627)', () => {
     expect(c).toEqual([expect.objectContaining({ label: 'eoip-r2 ↔ eoip-r1', logical: 'tunnel', ospf: 'EoIP' })]);
   });
 });
+
+describe('links from SNMP devices\' LLDP tables', () => {
+  const netgear = { id: 'ext-snmp5', name: 'S3300', address: '10.0.0.20', platform: '', mac: 'A0:40:A0:11:22:33', caps: 'bridge' };
+  const ap = { id: 'ext-lldp000b86000009', name: 'ap-lobby', address: '10.0.0.50', platform: '', mac: '00:0B:86:00:00:09', caps: 'bridge,wlan-ap' };
+
+  it('carries the switch\'s own name and description for its port, in label order, keeping discovery\'s port in the id', () => {
+    const far = new Map([[1, 'ext-snmp5']]);
+    const [edge] = mergeCables([{
+      id: 1, from_device_id: 1, from_interface: 'ether5', to_interface: 'Uplink core', external_id: 'ext-snmp5',
+      to_interface_name: '1/0/1', to_interface_desc: 'Uplink core', discovered_at: '',
+    }], far);
+    expect(edge.label).toBe('ether5 ↔ Uplink core');
+    expect(edge.id).toContain('Uplink_core');
+    expect(edge.names).toEqual([undefined, '1/0/1']);
+    expect(edge.descs).toEqual([undefined, 'Uplink core']);
+    // A link with none has neither.
+    expect(mergeCables([link(2, 1, 2, 'ether1', 'ether2')], new Map([[2, '2']]))[0]).not.toHaveProperty('names');
+  });
+
+  it('draws a link that starts at an SNMP device\'s node, marked as found over SNMP', () => {
+    const g = buildTopologyGraph(base({
+      devices: [dev(1)],
+      externalNodes: [netgear, ap],
+      links: [
+        { id: -4000000, from_device_id: 1, from_interface: 'ether5', to_interface: '1/0/1', to_interface_name: '1/0/1', external_id: 'ext-snmp5', link_type: 'lldp', via_snmp: true, discovered_at: '' },
+        { id: -4000001, from_external_id: 'ext-snmp5', from_interface: '1/0/9', from_interface_name: '1/0/9', from_interface_desc: 'AP lobby',
+          to_interface: 'eth0', external_id: 'ext-lldp000b86000009', link_type: 'lldp', via_snmp: true, discovered_at: '' },
+      ],
+    }));
+    const toAp = g.edges.find((e) => e.kind === 'discovered' && e.target === 'ext-lldp000b86000009')!;
+    expect(toAp).toMatchObject({ source: 'ext-snmp5', label: '1/0/9 ↔ eth0', names: ['1/0/9', undefined], descs: ['AP lobby', undefined], viaSnmp: true });
+    expect(g.nodes.map((n) => n.id)).toEqual(expect.arrayContaining(['1', 'ext-snmp5', 'ext-lldp000b86000009']));
+  });
+
+  it('draws nothing from an SNMP device\'s node that isn\'t on the map', () => {
+    const g = buildTopologyGraph(base({
+      devices: [dev(1)], externalNodes: [ap],
+      links: [{ id: -4000001, from_external_id: 'ext-snmp5', from_interface: '1/0/9', to_interface: 'eth0', external_id: ap.id, link_type: 'lldp', discovered_at: '' }],
+    }));
+    expect(g.edges.filter((e) => e.kind === 'discovered')).toEqual([]);
+  });
+});

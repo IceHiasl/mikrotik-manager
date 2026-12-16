@@ -79,6 +79,13 @@ type you give the neighbour by hand still wins. The device's SNMP system name is
 only when no other SNMP device in the site reports the same one: models that all call themselves
 by their make (every Grandstream AP says "Grandstream") are known by address alone.
 
+Its own LLDP table (LLDP-MIB) is read too, whatever its role. The map then names the device's end
+of each link by what the device calls the port (`1/0/1`), rather than the description it
+announces, and draws the links only it sees: to an access point or a computer on one of its
+ports, or to another SNMP switch. One that no MikroTik hears gets a card of its own. See
+[Topology → How links are found](topology.md#how-links-are-found). A device whose SNMP view
+leaves out LLDP-MIB adds nothing there.
+
 ## Deeper support for your make and model
 
 Firewall sessions, VPN tunnels, failover state and the like aren't in the standard MIBs: each maker

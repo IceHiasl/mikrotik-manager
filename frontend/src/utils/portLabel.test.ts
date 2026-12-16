@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { shortPort, shortPortLabel, bondOf, portLabel } from './portLabel';
+import { shortPort, shortPortLabel, bondOf, portLabel, fullPortLabel } from './portLabel';
 
 describe('shortPort (#367)', () => {
   it('drops the bridge and bond a RouterOS port is in', () => {
@@ -76,5 +76,28 @@ describe('Port labels: the near end\'s own bond (#367)', () => {
     expect(shortPort('bridge/Po1/sfp-sfpplus2', true, 'Po7')).toBe('Po1·sfp2');
     expect(portLabel('sfp-sfpplus9 ↔ ether1', 'short', ['Po9', undefined])).toBe('sfp9 ↔ e1');
     expect(portLabel('sfp-sfpplus9 ↔ ether1', 'full', ['Po9', undefined])).toBe('sfp-sfpplus9 ↔ ether1');
+  });
+});
+
+describe('Port labels: an SNMP device\'s own port names', () => {
+  // A Netgear's 1/0/1 as the core's discovery heard it: by its description.
+  const label = 'sfp-sfpplus1 ↔ Uplink core';
+  const ends = { names: [undefined, '1/0/1'], descs: [undefined, 'Uplink core'] };
+
+  it('labels the port by its name, in every mode, shortening only names', () => {
+    expect(portLabel(label, 'bond', undefined, ends)).toBe('sfp1 ↔ 1/0/1');
+    expect(portLabel(label, 'short', undefined, ends)).toBe('sfp1 ↔ 1/0/1');
+    expect(portLabel(label, 'full', undefined, ends)).toBe('sfp-sfpplus1 ↔ 1/0/1');
+    expect(portLabel(label, 'off', undefined, ends)).toBeUndefined();
+  });
+
+  it('leaves a label with no SNMP names as it was', () => {
+    expect(portLabel('ether1 ↔ bridge/ether17', 'short')).toBe('e1 ↔ e17');
+    expect(portLabel('ether1 ↔ bridge/ether17', 'full')).toBe('ether1 ↔ bridge/ether17');
+  });
+
+  it('shows both on hover', () => {
+    expect(fullPortLabel(label, ends)).toBe('sfp-sfpplus1 ↔ 1/0/1 (Uplink core)');
+    expect(fullPortLabel(label)).toBe(label);
   });
 });

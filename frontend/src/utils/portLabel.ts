@@ -72,9 +72,37 @@ export function shortPortLabel(label: string, keepBond = false, bonds?: (string 
   return label.split(' ↔ ').map((p, i) => shortPort(p, keepBond, bonds?.[i])).join(' ↔ ');
 }
 
-/** The label drawn on a link for a Port labels choice; undefined draws none. */
-export function portLabel(label: string, mode: PortLabels, bonds?: (string | undefined)[]): string | undefined {
+/**
+ * Each end's own name and description for its port, where an SNMP device gave
+ * them from its LLDP table; in label order. A MikroTik's discovery learns only
+ * what the far switch announces, often the description (a Netgear's "Uplink
+ * core" for 1/0/1).
+ */
+export interface PortEnds {
+  names?: (string | undefined)[];
+  descs?: (string | undefined)[];
+}
+
+/**
+ * The label drawn on a link for a Port labels choice; undefined draws none.
+ * An end's own name stands in for what discovery reported, and is shortened
+ * like any port.
+ */
+export function portLabel(label: string, mode: PortLabels, bonds?: (string | undefined)[], ends?: PortEnds): string | undefined {
   if (mode === 'off') return undefined;
-  if (mode === 'full') return label;
-  return shortPortLabel(label, mode === 'bond', bonds);
+  if (!ends && mode === 'full') return label;
+  return label.split(' ↔ ').map((p, i) => {
+    const name = ends?.names?.[i] ?? p;
+    return mode === 'full' ? name : shortPort(name, mode === 'bond', bonds?.[i]);
+  }).join(' ↔ ');
+}
+
+/** The full label on hover: each end's name, with its description where it has one. */
+export function fullPortLabel(label: string, ends?: PortEnds): string {
+  if (!ends) return label;
+  return label.split(' ↔ ').map((p, i) => {
+    const name = ends.names?.[i] ?? p;
+    const desc = ends.descs?.[i];
+    return desc ? `${name} (${desc})` : name;
+  }).join(' ↔ ');
 }

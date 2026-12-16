@@ -119,6 +119,15 @@ export interface GraphEdge {
    * label order. LLDP names the far end's bond; this gives the near end's (#367).
    */
   bonds?: [string | undefined, string | undefined];
+  /**
+   * An SNMP device's own name and description for its port at each end, in
+   * label order, from its LLDP table: what Display → Port label source picks
+   * between. Discovery's port stays in `label` and the id.
+   */
+  names?: [string | undefined, string | undefined];
+  descs?: [string | undefined, string | undefined];
+  /** Found in an SNMP device's LLDP table rather than a MikroTik's neighbours. */
+  viaSnmp?: boolean;
   /** From OSPF or IS-IS (#373, #564) or a tunnel's settings (#627), and it's down. */
   down?: boolean;
   /**
@@ -232,7 +241,8 @@ export function buildTopologyGraph(input: GraphInput): GraphOutput {
   const discovered = links.filter((l) => l.link_type !== 'manual');
   const farEnd = new Map<number, string>();
   for (const link of discovered) {
-    if (!link.from_device_id) continue;
+    // One only an SNMP device reports can start from its node, when that's on the map.
+    if (!link.from_device_id && !(link.from_external_id && externalNodes.some((e) => e.id === link.from_external_id))) continue;
     let dst: string | null = null;
     if (link.to_device_id) dst = nodeId.device(link.to_device_id);
     else if (link.external_id && externalNodes.some((e) => e.id === link.external_id)) dst = link.external_id;
@@ -772,7 +782,12 @@ export function mergeCables(
   discovered: TopologyLink[],
   farEnd: Map<number, string>,
 ): Omit<GraphEdge, 'parallel'>[] {
-  interface Cable { a: string; b: string; aPort?: string; bPort?: string; aType?: string; bType?: string; aBond?: string; bBond?: string; roles: string[]; rootAt?: 'a' | 'b' | 'both'; ids: number[]; ospf?: string; down?: boolean; settings?: boolean }
+  interface Cable {
+    a: string; b: string; aPort?: string; bPort?: string; aType?: string; bType?: string; aBond?: string; bBond?: string;
+    /** An SNMP device's own name and description for the port at each end. */
+    aName?: string; bName?: string; aDesc?: string; bDesc?: string; viaSnmp?: boolean;
+    roles: string[]; rootAt?: 'a' | 'b' | 'both'; ids: number[]; ospf?: string; down?: boolean; settings?: boolean;
+  }
   const cables: Cable[] = [];
   // A root report is the reporting port's role, unless the server merged both
   // ends' reports into this row: then root_end says which end it was.
@@ -780,12 +795,16 @@ export function mergeCables(
     l.root_end === 'both' ? 'both' : l.root_end === 'to' ? (fromSide === 'a' ? 'b' : 'a') : fromSide;
   for (const l of discovered) {
     const dst = farEnd.get(l.id);
-    if (!l.from_device_id || !dst) continue;
-    const src = String(l.from_device_id);
+    const src = l.from_device_id ? String(l.from_device_id) : l.from_external_id;
+    if (!src || !dst) continue;
     const fromPort = l.from_interface || undefined;
     const toPort = l.to_interface || undefined;
     const fromType = l.from_interface_type || undefined;
     const fromBond = l.from_interface_bond || undefined;
+    const fromName = l.from_interface_name || undefined;
+    const fromDesc = l.from_interface_desc || undefined;
+    const toName = l.to_interface_name || undefined;
+    const toDesc = l.to_interface_desc || undefined;
     // A tunnel's settings (#627) name its own interface: it's the same line
     // only as a report on that interface, never folded into a cable.
     const fromSettings = l.link_type === 'tunnel';
@@ -803,7 +822,14 @@ export function mergeCables(
       return false;
     });
     if (same) {
-      if (same.a === src) { same.aPort ??= fromPort; same.bPort ??= toPort; same.aType ??= fromType; same.aBond ??= fromBond; } else { same.bPort ??= fromPort; same.aPort ??= toPort; same.bType ??= fromType; same.bBond ??= fromBond; }
+      if (same.a === src) {
+        same.aPort ??= fromPort; same.bPort ??= toPort; same.aType ??= fromType; same.aBond ??= fromBond;
+        same.aName ??= fromName; same.aDesc ??= fromDesc; same.bName ??= toName; same.bDesc ??= toDesc;
+      } else {
+        same.bPort ??= fromPort; same.aPort ??= toPort; same.bType ??= fromType; same.bBond ??= fromBond;
+        same.bName ??= fromName; same.bDesc ??= fromDesc; same.aName ??= toName; same.aDesc ??= toDesc;
+      }
+      if (l.via_snmp) same.viaSnmp = true;
       if (l.stp_role) same.roles.push(l.stp_role);
       if (l.stp_role === 'root') {
         const side = rootSide(l, same.a === src ? 'a' : 'b');
@@ -814,6 +840,8 @@ export function mergeCables(
       if (!same.ospf && routingLink(l.link_type, l.neighbor_platform)) same.ospf = routingLink(l.link_type, l.neighbor_platform);
     } else {
       cables.push({ a: src, b: dst, aPort: fromPort, bPort: toPort, aType: fromType, aBond: fromBond, roles: l.stp_role ? [l.stp_role] : [], ids: [l.id],
+        aName: fromName, aDesc: fromDesc, bName: toName, bDesc: toDesc,
+        ...(l.via_snmp ? { viaSnmp: true } : {}),
         ...(fromSettings ? { settings: true } : {}),
         ...(l.stp_role === 'root' ? { rootAt: rootSide(l, 'a') } : {}),
         ...(routingLink(l.link_type) ? { ospf: routingLink(l.link_type, l.neighbor_platform), down: l.link_state === 'down' } : {}) });
@@ -824,7 +852,12 @@ export function mergeCables(
     const role = c.roles.some((r) => r === 'alternate' || r === 'backup') ? 'blocked'
       : c.roles.includes('root') ? 'root'
         : c.roles.includes('designated') ? 'designated' : undefined;
-    const ports = c.aPort && c.bPort ? `${c.aPort} ↔ ${c.bPort}` : c.aPort ?? c.bPort ?? '';
+    // The label shows an SNMP device's own name for a port discovery left unnamed.
+    const aShow = c.aPort ?? c.aName;
+    const bShow = c.bPort ?? c.bName;
+    const ports = aShow && bShow ? `${aShow} ↔ ${bShow}` : aShow ?? bShow ?? '';
+    /** Per-end values in label order. */
+    const inOrder = <T>(a: T, b: T): [T, T | undefined] => (aShow && bShow ? [a, b] : [aShow ? a : b, undefined]);
     // Built from the ends, not a row id: discovery rewrites its rows on every
     // poll, and a link's saved attachment points must survive that.
     const ends = [`${c.a}@${c.aPort ?? ''}`, `${c.b}@${c.bPort ?? ''}`].sort();
@@ -840,7 +873,10 @@ export function mergeCables(
       ...(role === 'root' && (c.rootAt === 'a' || c.rootAt === 'b') ? { rootPortAt: c.rootAt === 'a' ? 'source' as const : 'target' as const } : {}),
       ...(kind !== 'physical' ? { logical: kind } : {}),
       ...(c.ospf ? { ospf: c.ospf, ...(c.down ? { down: true } : {}) } : {}),
-      ...(c.aBond || c.bBond ? { bonds: (c.aPort && c.bPort ? [c.aBond, c.bBond] : [c.aPort ? c.aBond : c.bBond, undefined]) as [string | undefined, string | undefined] } : {}),
+      ...(c.aBond || c.bBond ? { bonds: inOrder(c.aBond, c.bBond) } : {}),
+      ...(c.aName || c.bName ? { names: inOrder(c.aName, c.bName) } : {}),
+      ...(c.aDesc || c.bDesc ? { descs: inOrder(c.aDesc, c.bDesc) } : {}),
+      ...(c.viaSnmp ? { viaSnmp: true } : {}),
     };
   });
 }

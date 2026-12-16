@@ -421,6 +421,19 @@ export interface TopologyLink {
   external_id?: string | null;
   /** OSPF or IS-IS adjacency state (#373, #564). */
   link_state?: 'up' | 'down' | null;
+  /**
+   * An SNMP device's own name and description for its port at either end,
+   * from its LLDP table. The `*_interface` fields stay as discovery reported
+   * them: the map's link ids are built from those.
+   */
+  from_interface_name?: string | null;
+  from_interface_desc?: string | null;
+  to_interface_name?: string | null;
+  to_interface_desc?: string | null;
+  /** The unmanaged node a link starts from, for one only an SNMP device reports. */
+  from_external_id?: string | null;
+  /** Drawn from an SNMP device's LLDP table. */
+  via_snmp?: boolean;
   discovered_at: string;
 }
 

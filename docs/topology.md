@@ -56,6 +56,33 @@ line. Disabled tunnels, and those to a device that isn't on the map, such as one
 are left out: choose all sites to see tunnels between sites. Untick **Tunnels** above the map to
 hide every tunnel, these and those discovery or OSPF found.
 
+**SNMP devices.** A switch, access point or other [SNMP device](gateways.md) has its own LLDP
+table read along with its status, every few minutes. That table says which of the device's own
+ports each neighbour was heard on, and what the device calls that port. A MikroTik only learns
+what the neighbour announces, and many switches (Netgear, Cisco) announce a port's description
+when it has one: the map showed `ether5 ↔ Uplink core` where the switch calls the port `1/0/1`.
+With the switch's own table:
+
+- a link discovery already draws gets the SNMP device's name for its port, with its description
+  on hover (`ether5 ↔ 1/0/1 (Uplink core)`). The link stays the same link: its sides, colour and whether
+  it's hidden are kept;
+- a managed device the SNMP device hears, where the managed device doesn't report it back
+  (discovery off on that port), is linked to it;
+- another SNMP device, or a neighbour only the SNMP device hears (an access point or a computer
+  on a switch port), gets a link from the SNMP device. Two SNMP switches that hear each other
+  are one link, with both ends' ports;
+- an SNMP device no MikroTik hears gets a card of its own, so its links have somewhere to start.
+
+A neighbour in the table is matched by its chassis MAC: to a managed device's interface MAC, then
+to another SNMP device, then to a neighbour already on the map. Failing those, the address it
+announces is tried. A managed device outside the sites in view is left out. LLDP isn't always
+point to point, because a RouterOS bridge forwards it. So a port where the SNMP device hears
+several neighbours adds no links, only port names for the links discovery draws. A MikroTik
+that's also added as an SNMP device adds nothing, since discovery already reads it. The device
+needs to answer for LLDP-MIB (`1.0.8802.1.1.2`); one that doesn't adds nothing, as before.
+Hover a link for "(LLDP over SNMP)" when it came from an SNMP device's table, and the links
+table under the map marks it **LLDP · SNMP**.
+
 Neighbours are matched to managed devices **by MAC before IP**, because a MAC is unique across
 the fleet and an address is not. Bidirectional pairs — where each device reports the other —
 are merged into one edge showing both port names.
@@ -447,7 +474,7 @@ topology map and nothing else: no sidebar or search, only the site to map, the t
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/topology` | The map: devices, links, spanning tree, your nodes, hand-drawn links (`handLinks`), the saved arrangement (`layout`), hidden links (`hiddenLinks`) and the internet above each SNMP gateway on the map (`internet`: the gateway's neighbour id `extId`, and its WAN interfaces with public addresses). Add `?clients=1` for client devices |
+| `GET` | `/api/topology` | The map: devices, links, spanning tree, your nodes, hand-drawn links (`handLinks`), the saved arrangement (`layout`), hidden links (`hiddenLinks`) and the internet above each SNMP gateway on the map (`internet`: the gateway's neighbour id `extId`, and its WAN interfaces with public addresses). A link from an SNMP device's LLDP table has `via_snmp`; one that starts at an unmanaged node has `from_external_id` in place of `from_device_id`; `from_interface_name`/`_desc` and `to_interface_name`/`_desc` are an SNMP device's own name and description for its port. Add `?clients=1` for client devices |
 | `POST` | `/api/topology/nodes` | Add a node: `name`, `kind`, optional `address` and `notes` |
 | `PUT` / `DELETE` | `/api/topology/nodes/:id` | Edit or delete a node (its links go with it) |
 | `POST` | `/api/topology/hand-links` | Draw a link: `{"a": {"kind": "device", "ref": 1}, "b": {"kind": "node", "ref": 4}, "label": "WAN"}`. `kind` is `device`, `node` or `external` (a neighbour's map id, `ext-…`, with an optional `name`) |

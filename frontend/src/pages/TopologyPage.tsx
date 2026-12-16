@@ -29,7 +29,7 @@ import { buildTopologyGraph, endFor, type GraphEdge, type LayoutDirection, type 
 import type { BridgeInfo } from '../utils/stpRoot';
 import { spreadCurveEnds, type Rect, type Side } from '../utils/topologyGeometry';
 import { downloadTopology, exportFileName, type ExportFormat } from '../utils/topologyExport';
-import { portLabel, PORT_LABELS, type PortLabels } from '../utils/portLabel';
+import { portLabel, fullPortLabel, PORT_LABELS, type PortLabels } from '../utils/portLabel';
 import { isTunnelLink } from '../utils/topologyPorts';
 import { placeNew, makeRoom, estimatedSize } from '../utils/topologyPlace';
 import { nodeTypes, statusColor, ViewOnlyContext } from '../components/topology/nodes';
@@ -95,15 +95,18 @@ function toFlowEdge(e: GraphEdge, anchors: Anchors, colors: Record<string, strin
         : { stroke: '#94a3b8' };
   // A tunnel isn't a cable: dotted (#367).
   const tunnel = e.logical === 'tunnel' ? { strokeDasharray: '2,4', strokeLinecap: 'round' as const } : {};
-  // Port names as chosen under Display (#367), the full ones on hover.
+  // Port names as chosen under Display (#367), an SNMP device's own where it gave
+  // them; the full ones, with descriptions, on hover.
   const blocked = e.role === 'blocked' ? ' [blocked]' : e.down ? ' [down]' : '';
-  const shown = e.label ? portLabel(e.label, ports, e.bonds) : undefined;
+  const ends = e.names || e.descs ? { names: e.names, descs: e.descs } : undefined;
+  const shown = e.label ? portLabel(e.label, ports, e.bonds, ends) : undefined;
+  const via = e.ospf ? ` (${e.ospf})` : e.viaSnmp ? ' (LLDP over SNMP)' : '';
   return {
     id: e.id, source: e.source, target: e.target, type: 'topo',
     data: {
       ...data,
       label: shown ? `${shown}${blocked}` : (blocked ? blocked.trim().slice(1, -1) : undefined),
-      fullLabel: e.label ? `${e.label}${blocked}${e.ospf ? ` (${e.ospf})` : ''}` : undefined,
+      fullLabel: e.label ? `${fullPortLabel(e.label, ends)}${blocked}${via}` : undefined,
     },
     // A root cable flows from the root port up to its designated bridge,
     // whichever end discovery happened to report first.
@@ -568,7 +571,8 @@ export default function TopologyPage() {
   // In a device's view, only the links on its part of the map.
   const inView = focus && view ? new Set(view.nodes.map((n) => n.id)) : null;
   const discovered = links.filter((l) => l.link_type !== 'manual'
-    && (!inView || inView.has(String(l.from_device_id)) || (l.to_device_id != null && inView.has(String(l.to_device_id)))));
+    && (!inView || inView.has(String(l.from_device_id)) || (l.to_device_id != null && inView.has(String(l.to_device_id)))
+      || (!!l.from_external_id && inView.has(l.from_external_id))));
 
   return (
     <div className="space-y-4">
@@ -863,8 +867,8 @@ export default function TopologyPage() {
                 {discovered.map((link) => (
                   <tr key={link.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/30">
                     <td className="px-4 py-2.5 font-medium text-gray-900 dark:text-white">{link.from_device_name || '—'}</td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-gray-500 dark:text-slate-400">{link.from_interface || '—'}</td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-gray-500 dark:text-slate-400">{link.to_interface || '—'}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs text-gray-500 dark:text-slate-400">{link.from_interface_name || link.from_interface || '—'}</td>
+                    <td className="px-4 py-2.5 font-mono text-xs text-gray-500 dark:text-slate-400">{link.to_interface_name || link.to_interface || '—'}</td>
                     <td className="px-4 py-2.5 text-gray-700 dark:text-slate-300">{link.to_device_name || link.neighbor_identity || '—'}</td>
                     <td className="px-4 py-2.5 font-mono text-xs text-gray-500 dark:text-slate-400">{link.neighbor_address || '—'}</td>
                     <td className="px-4 py-2.5 text-xs">
@@ -876,7 +880,7 @@ export default function TopologyPage() {
                           link.link_type === 'stp'  && 'bg-violet-100 text-violet-700 dark:bg-violet-900/30 dark:text-violet-300',
                           !['lldp','cdp','mndp','stp'].includes(link.link_type) && 'bg-gray-100 text-gray-600 dark:bg-slate-700 dark:text-slate-300',
                         )}>
-                          {link.link_type}
+                          {link.link_type}{link.via_snmp ? ' · SNMP' : ''}
                         </span>
                       ) : '—'}
                     </td>

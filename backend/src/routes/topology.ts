@@ -12,12 +12,14 @@ import { stpDomains, resolveStpUpstreams } from '../utils/stpUpstream';
 import { deviceWaysUp } from '../services/topology/wayUp';
 import { ospfTopologyLinks, type OspfPeerRow } from '../services/topology/ospfLinks';
 import { tunnelTopologyLinks, type TunnelEndRow, type MtmTunnelRow } from '../services/topology/tunnelLinks';
+import { snmpTopologyLinks, type SnmpLldpRow } from '../services/topology/snmpLinks';
 import { activeSite, writableScope, targetSite } from '../middleware/site';
 import { roleInSite, roleAtLeast, roleOnDevice } from '../utils/siteAccess';
 import { clientAttachments, vlanLabel, type ClientSighting } from '../utils/topologyClients';
 import { PollerService } from '../services/PollerService';
 import {
   buildTopology,
+  type ExternalNode,
   type LinkRow,
   type TopoDevice,
 } from '../services/topology/buildTopology';
@@ -221,12 +223,37 @@ async function tunnelsIn(siteId: SiteScope): Promise<{ rows: TunnelEndRow[]; mtm
 
 /** Interface MAC → device, for IS-IS neighbours, which are named by MAC (#564). A MAC two devices share names neither. */
 async function macIndex(peers: OspfPeerRow[]): Promise<Map<string, number>> {
-  const macs = [...new Set(peers.map((p) => p.remote_mac?.toUpperCase()).filter((m): m is string => !!m))];
+  return macOwners(peers.map((p) => p.remote_mac));
+}
+
+/** Interface MAC (upper case) → the managed device with it, fleet-wide. A MAC two devices share names neither. */
+async function macOwners(list: (string | null | undefined)[], wireless = false): Promise<Map<string, number>> {
+  const macs = [...new Set(list.map((m) => m?.trim().toUpperCase()).filter((m): m is string => !!m))];
   if (macs.length === 0) return new Map();
   const rows = await query<{ mac: string; device_ids: number[] }>(
-    `SELECT UPPER(mac_address) AS mac, ARRAY_AGG(DISTINCT device_id) AS device_ids
-       FROM interfaces WHERE UPPER(mac_address) = ANY($1::text[]) GROUP BY UPPER(mac_address)`, [macs]).catch(() => []);
+    `SELECT mac, ARRAY_AGG(DISTINCT device_id) AS device_ids FROM (
+       SELECT UPPER(mac_address) AS mac, device_id FROM interfaces WHERE UPPER(mac_address) = ANY($1::text[])
+       ${wireless ? 'UNION SELECT UPPER(mac_address), device_id FROM wireless_interfaces WHERE UPPER(mac_address) = ANY($1::text[])' : ''}
+     ) m GROUP BY mac`, [macs]).catch(() => []);
   return new Map(rows.filter((r) => r.device_ids.length === 1).map((r) => [r.mac, r.device_ids[0]]));
+}
+
+/**
+ * The SNMP devices of these sites, and what their LLDP tables add to the map
+ * (services/topology/snmpLinks.ts): port names on links discovery draws, and
+ * links only they see.
+ */
+async function snmpTopology(siteId: SiteScope, devices: TopoDevice[], links: LinkRow[], externals: ExternalNode[]) {
+  const snmpDevices = await siteSnmpDevices(siteList(siteId)).catch(() => []);
+  const addresses = [...new Set(snmpDevices.map((g) => g.address.trim().toLowerCase()))];
+  const rows = addresses.length === 0 ? [] : await query<SnmpLldpRow>(
+    `SELECT lower(s.address) AS address, n.local_port, n.local_port_desc, n.local_chassis_mac, n.chassis_mac, n.chassis_id,
+            n.port_id, n.port_desc, n.sys_name, n.sys_desc, n.caps, n.mgmt_address
+       FROM snmp_lldp_neighbors n JOIN client_ip_sources s ON s.id = n.source_id
+      WHERE s.enabled AND lower(s.address) = ANY($1::text[])
+      ORDER BY n.source_id, n.local_port_num, n.chassis_id`, [addresses]).catch(() => [] as SnmpLldpRow[]);
+  const byMac = await macOwners(rows.flatMap((r) => [r.chassis_mac, r.local_chassis_mac]), true);
+  return { snmpDevices, ...snmpTopologyLinks(rows, snmpDevices, devices, byMac, links, externals) };
 }
 
 /** The neighbours (ext- ids) on the map of these sites. */
@@ -234,7 +261,8 @@ async function neighboursIn(siteId: SiteScope): Promise<Set<string>> {
   const { devices, graph } = await mapGraph(siteId);
   const peers = await ospfPeersIn(siteId);
   const ospf = ospfTopologyLinks(peers, devices, graph.links, graph.externalNodes, await macIndex(peers));
-  return new Set([...graph.externalNodes, ...ospf.externalNodes].map((n) => n.id));
+  const snmpView = await snmpTopology(siteId, devices, [...graph.links, ...ospf.links], [...graph.externalNodes, ...ospf.externalNodes]);
+  return new Set([...graph.externalNodes, ...ospf.externalNodes, ...snmpView.externalNodes].map((n) => n.id));
 }
 
 // GET /api/topology
@@ -319,17 +347,24 @@ router.get('/', async (req, res) => {
     return [];
   });
 
+  // What SNMP devices' LLDP tables add: their port names on the links above,
+  // links only they see, and a node for one no MikroTik hears.
+  const found = [...graph.links, ...stpLinks, ...ospf.links, ...tunnelLinks];
+  const snmpView = await snmpTopology(siteId, devices, found, [...graph.externalNodes, ...ospf.externalNodes]);
+  const named = (l: LinkRow): LinkRow => (snmpView.enriched.has(l.id) ? { ...l, ...snmpView.enriched.get(l.id) } : l);
+
   // The internet above each site's SNMP gateway, where discovery put the
   // gateway on the map: its WAN interfaces and public addresses.
-  const externalNodes = [...graph.externalNodes, ...ospf.externalNodes];
+  const externalNodes = [...graph.externalNodes, ...ospf.externalNodes, ...snmpView.externalNodes];
   // Every SNMP device discovery put there keeps its name and gets its role's
   // icon (#607); only a gateway has the internet above it.
   type SnmpDevice = Awaited<ReturnType<typeof siteSnmpDevices>>[number];
   const internet: { extId: string; sourceId: number; gateway: string; ok: boolean; wan: SnmpDevice['wan'] }[] = [];
   const snmp: { extId: string; sourceId: number; name: string; role: SnmpDevice['role']; ok: boolean }[] = [];
-  for (const g of await siteSnmpDevices(siteList(siteId)).catch(() => [])) {
+  for (const g of snmpView.snmpDevices) {
     for (const n of externalNodes) {
-      if (snmp.some((i) => i.extId === n.id) || !isGatewayNeighbour(g, { address: n.address, name: n.name })) continue;
+      const placed = snmpView.placed.get(n.id) === g.sourceId;
+      if (snmp.some((i) => i.extId === n.id) || (!placed && !isGatewayNeighbour(g, { address: n.address, name: n.name }))) continue;
       snmp.push({ extId: n.id, sourceId: g.sourceId, name: g.name, role: g.role, ok: g.ok });
       if (g.role === 'gateway') internet.push({ extId: n.id, sourceId: g.sourceId, gateway: g.name, ok: g.ok, wan: g.wan });
     }
@@ -341,7 +376,7 @@ router.get('/', async (req, res) => {
   let hidden = hiddenRows;
   let overrides = neighbourOverrides;
   if (isSiteScoped(req.user)) {
-    const ext = new Set([...graph.externalNodes, ...ospf.externalNodes].map((n) => n.id));
+    const ext = new Set(externalNodes.map((n) => n.id));
     const keys = [...Object.keys(layout.positions), ...Object.keys(layout.anchors), ...Object.keys(layout.colors), ...hiddenRows.map((r) => r.edge_key)];
     const reach = await mapReach(siteId, ext, keys);
     const keep = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).filter(([k]) => keyInReach(k, reach)));
@@ -358,7 +393,7 @@ router.get('/', async (req, res) => {
     upstreams,
     waysUp,
     stpDomains: stpDomains(bridges, allLinks),
-    links: [...graph.links, ...stpLinks, ...ospf.links, ...tunnelLinks],
+    links: [...found.map(named), ...snmpView.links],
     externalNodes,
     internet,
     snmp,

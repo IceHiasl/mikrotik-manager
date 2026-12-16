@@ -74,6 +74,19 @@ export interface LinkRow {
   external_id?: string | null;
   /** OSPF adjacency state (#373): a lost one stays on the map, marked down. */
   link_state?: 'up' | 'down' | null;
+  /**
+   * An SNMP device's own name and description for its port at either end,
+   * from its LLDP table (snmpLinks.ts). The `*_interface` fields stay as
+   * discovery reported them, since the map's link ids are built from them.
+   */
+  from_interface_name?: string | null;
+  from_interface_desc?: string | null;
+  to_interface_name?: string | null;
+  to_interface_desc?: string | null;
+  /** The unmanaged node a link starts from, for one only an SNMP device reports (from_device_id is null). */
+  from_external_id?: string | null;
+  /** Drawn from an SNMP device's LLDP table rather than a MikroTik's neighbour list. */
+  via_snmp?: boolean;
 }
 
 export interface ManualLinkRow {
