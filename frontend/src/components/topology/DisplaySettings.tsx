@@ -30,8 +30,11 @@ function Segmented({ label, help, value, choices, onChange }: {
  * How the map is drawn, in one popup rather than a row of selects in the
  * header. Kept in this browser only.
  */
-export default function DisplaySettings({ compact, curved, ports, direction, neighbours, hiddenNeighbours, onCards, onLinks, onPorts, onDirection, onNeighbours }: {
+export default function DisplaySettings({ compact, curved, ports, portSource, direction, neighbours, hiddenNeighbours, onCards, onLinks, onPorts, onPortSource, onDirection, onNeighbours }: {
   compact: boolean; curved: boolean; ports: string; direction: string;
+  /** 'name' or 'description': which an SNMP device's port is labelled by. */
+  portSource: string;
+  onPortSource: (v: string) => void;
   /** 'all', or 'gear' for network gear only. */
   neighbours: string;
   /** How many discovered neighbours 'gear' leaves out now. */
@@ -73,6 +76,9 @@ export default function DisplaySettings({ compact, curved, ports, direction, nei
           <Segmented label="Port labels" value={ports} onChange={onPorts}
             choices={[{ value: 'bond', label: 'Short + bond' }, { value: 'short', label: 'Short' }, { value: 'full', label: 'Full' }, { value: 'off', label: 'Off' }]}
             help="Short + bond keeps the LAG a port is in (Po1·sfp1). Full is the name RouterOS reports. Off draws none; hover a link to see it." />
+          <Segmented label="Port label source" value={portSource} onChange={onPortSource}
+            choices={[{ value: 'name', label: 'Port name' }, { value: 'description', label: 'Port description' }]}
+            help="An SNMP device's own ports by their name (1/0/1) or the description they were given, from its LLDP table. A port without a description shows its name. Hover a link for both." />
           <Segmented label="Discovered neighbours" value={neighbours} onChange={onNeighbours}
             choices={[{ value: 'all', label: 'All' }, { value: 'gear', label: 'Network gear only' }]}
             help={`Network gear only leaves out computers, servers, phones, printers and UPSes that discovery found over LLDP or CDP. One you've linked by hand stays; one you've given a type follows that type.${neighbours === 'gear' && hiddenNeighbours > 0 ? ` ${hiddenNeighbours} hidden now.` : ''}`} />

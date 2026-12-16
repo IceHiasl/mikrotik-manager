@@ -63,8 +63,8 @@ what the neighbour announces, and many switches (Netgear, Cisco) announce a port
 when it has one: the map showed `ether5 ↔ Uplink core` where the switch calls the port `1/0/1`.
 With the switch's own table:
 
-- a link discovery already draws gets the SNMP device's name for its port, with its description
-  on hover (`ether5 ↔ 1/0/1 (Uplink core)`). The link stays the same link: its sides, colour and whether
+- a link discovery already draws gets the SNMP device's name for its port, and its description
+  (see **Port label source** below). The link stays the same link: its sides, colour and whether
   it's hidden are kept;
 - a managed device the SNMP device hears, where the managed device doesn't report it back
   (discovery off on that port), is linked to it;
@@ -113,6 +113,19 @@ Hover a label, or the link, for the full names.
 
 The bond is the middle part of `bridge/<bond>/<port>`. In a two-part name it counts only when
 it plainly is one (`bond1/ether2`, `Po3/…`, `lag…`), since `bridge/ether17` is a bridge.
+
+**Display → Port label source** chooses what an SNMP device's own ports are labelled by, also
+remembered in this browser:
+
+| Choice | A Netgear's `1/0/1`, described "Uplink core" |
+|---|---|
+| **Port name** (default) | `e5 ↔ 1/0/1` |
+| **Port description** | `e5 ↔ Uplink core` |
+
+Names and descriptions come from the SNMP device's LLDP table (see **SNMP devices** above), so
+the choice changes only the ends at an SNMP device. A port without a description shows its name.
+A description is shown as written, not shortened. Hover a link for both: `ether5 ↔ 1/0/1
+(Uplink core)`.
 
 CDP and MNDP are broadcasts, so a port can hear many neighbours at once: everything in the same
 broadcast domain, not only what's cabled to it. A port with a single such neighbour is drawn as

@@ -73,11 +73,15 @@ export function shortPortLabel(label: string, keepBond = false, bonds?: (string 
 }
 
 /**
- * Each end's own name and description for its port, where an SNMP device gave
- * them from its LLDP table; in label order. A MikroTik's discovery learns only
- * what the far switch announces, often the description (a Netgear's "Uplink
- * core" for 1/0/1).
+ * Which name a port is labelled by: what the device calls it, or the
+ * description it was given. An SNMP device's LLDP table has both for its own
+ * ports; a MikroTik's discovery learns only what the far switch announces,
+ * often the description (a Netgear's "Uplink core" for 1/0/1).
  */
+export type PortSource = 'name' | 'description';
+export const PORT_SOURCES: PortSource[] = ['name', 'description'];
+
+/** Each end's own name and description for its port, where an SNMP device gave them; in label order. */
 export interface PortEnds {
   names?: (string | undefined)[];
   descs?: (string | undefined)[];
@@ -86,12 +90,14 @@ export interface PortEnds {
 /**
  * The label drawn on a link for a Port labels choice; undefined draws none.
  * An end's own name stands in for what discovery reported, and is shortened
- * like any port.
+ * like any port; a description, when chosen, is free text and shown as it is.
  */
-export function portLabel(label: string, mode: PortLabels, bonds?: (string | undefined)[], ends?: PortEnds): string | undefined {
+export function portLabel(label: string, mode: PortLabels, bonds?: (string | undefined)[], ends?: PortEnds, source: PortSource = 'name'): string | undefined {
   if (mode === 'off') return undefined;
   if (!ends && mode === 'full') return label;
   return label.split(' ↔ ').map((p, i) => {
+    const desc = source === 'description' ? ends?.descs?.[i] : undefined;
+    if (desc) return desc;
     const name = ends?.names?.[i] ?? p;
     return mode === 'full' ? name : shortPort(name, mode === 'bond', bonds?.[i]);
   }).join(' ↔ ');

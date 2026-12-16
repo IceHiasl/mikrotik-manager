@@ -79,20 +79,26 @@ describe('Port labels: the near end\'s own bond (#367)', () => {
   });
 });
 
-describe('Port labels: an SNMP device\'s own port names', () => {
+describe('Port label source: an SNMP device\'s own names and descriptions', () => {
   // A Netgear's 1/0/1 as the core's discovery heard it: by its description.
   const label = 'sfp-sfpplus1 ↔ Uplink core';
   const ends = { names: [undefined, '1/0/1'], descs: [undefined, 'Uplink core'] };
 
   it('labels the port by its name, in every mode, shortening only names', () => {
     expect(portLabel(label, 'bond', undefined, ends)).toBe('sfp1 ↔ 1/0/1');
-    expect(portLabel(label, 'short', undefined, ends)).toBe('sfp1 ↔ 1/0/1');
-    expect(portLabel(label, 'full', undefined, ends)).toBe('sfp-sfpplus1 ↔ 1/0/1');
-    expect(portLabel(label, 'off', undefined, ends)).toBeUndefined();
+    expect(portLabel(label, 'short', undefined, ends, 'name')).toBe('sfp1 ↔ 1/0/1');
+    expect(portLabel(label, 'full', undefined, ends, 'name')).toBe('sfp-sfpplus1 ↔ 1/0/1');
+    expect(portLabel(label, 'off', undefined, ends, 'name')).toBeUndefined();
+  });
+
+  it('or by its description, as written; an end without one keeps its name', () => {
+    expect(portLabel(label, 'short', undefined, ends, 'description')).toBe('sfp1 ↔ Uplink core');
+    expect(portLabel('ether5 ↔ 1/0/9', 'bond', undefined, { names: [undefined, '1/0/9'] }, 'description')).toBe('e5 ↔ 1/0/9');
+    expect(portLabel('1/0/9 ↔ eth0', 'full', undefined, { names: ['1/0/9'], descs: ['AP lobby / floor 2'] }, 'description')).toBe('AP lobby / floor 2 ↔ eth0');
   });
 
   it('leaves a label with no SNMP names as it was', () => {
-    expect(portLabel('ether1 ↔ bridge/ether17', 'short')).toBe('e1 ↔ e17');
+    expect(portLabel('ether1 ↔ bridge/ether17', 'short', undefined, undefined, 'description')).toBe('e1 ↔ e17');
     expect(portLabel('ether1 ↔ bridge/ether17', 'full')).toBe('ether1 ↔ bridge/ether17');
   });
 

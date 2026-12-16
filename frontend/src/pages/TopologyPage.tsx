@@ -29,7 +29,7 @@ import { buildTopologyGraph, endFor, type GraphEdge, type LayoutDirection, type 
 import type { BridgeInfo } from '../utils/stpRoot';
 import { spreadCurveEnds, type Rect, type Side } from '../utils/topologyGeometry';
 import { downloadTopology, exportFileName, type ExportFormat } from '../utils/topologyExport';
-import { portLabel, fullPortLabel, PORT_LABELS, type PortLabels } from '../utils/portLabel';
+import { portLabel, fullPortLabel, PORT_LABELS, PORT_SOURCES, type PortLabels, type PortSource } from '../utils/portLabel';
 import { isTunnelLink } from '../utils/topologyPorts';
 import { placeNew, makeRoom, estimatedSize } from '../utils/topologyPlace';
 import { nodeTypes, statusColor, ViewOnlyContext } from '../components/topology/nodes';
@@ -52,6 +52,7 @@ const LINKS_KEY = 'topology.links';
 const CARDS_KEY = 'topology.cards';
 const LOCKED_KEY = 'topology.locked';
 const PORTS_KEY = 'topology.ports';
+const PORT_SOURCE_KEY = 'topology.portSource';
 const DIRECTION_KEY = 'topology.direction';
 const NEIGHBOURS_KEY = 'topology.neighbours';
 /**
@@ -63,7 +64,7 @@ const LARGE_MAP = 40;
 type Anchors = Record<string, { sourceHandle: Side | null; targetHandle: Side | null }>;
 
 /** React Flow edge for a graph edge: the color says what kind of link it is. */
-function toFlowEdge(e: GraphEdge, anchors: Anchors, colors: Record<string, string>, onDelete: (e: GraphEdge) => void, canWrite: boolean, curved: boolean, ports: PortLabels): Edge {
+function toFlowEdge(e: GraphEdge, anchors: Anchors, colors: Record<string, string>, onDelete: (e: GraphEdge) => void, canWrite: boolean, curved: boolean, ports: PortLabels, source: PortSource = 'name'): Edge {
   const sides = anchors[e.id];
   // A color chosen for this link (#260) wins over the one its kind gives it,
   // but not over down or blocked: those stay red until the link is healthy (#403).
@@ -95,11 +96,11 @@ function toFlowEdge(e: GraphEdge, anchors: Anchors, colors: Record<string, strin
         : { stroke: '#94a3b8' };
   // A tunnel isn't a cable: dotted (#367).
   const tunnel = e.logical === 'tunnel' ? { strokeDasharray: '2,4', strokeLinecap: 'round' as const } : {};
-  // Port names as chosen under Display (#367), an SNMP device's own where it gave
-  // them; the full ones, with descriptions, on hover.
+  // Port names as chosen under Display (#367), by name or description where an
+  // SNMP device gave both; the full ones, with descriptions, on hover.
   const blocked = e.role === 'blocked' ? ' [blocked]' : e.down ? ' [down]' : '';
   const ends = e.names || e.descs ? { names: e.names, descs: e.descs } : undefined;
-  const shown = e.label ? portLabel(e.label, ports, e.bonds, ends) : undefined;
+  const shown = e.label ? portLabel(e.label, ports, e.bonds, ends, source) : undefined;
   const via = e.ospf ? ` (${e.ospf})` : e.viaSnmp ? ' (LLDP over SNMP)' : '';
   return {
     id: e.id, source: e.source, target: e.target, type: 'topo',
@@ -175,6 +176,15 @@ export default function TopologyPage() {
     if (!PORT_LABELS.includes(value as PortLabels)) return;
     setPorts(value as PortLabels);
     try { localStorage.setItem(PORTS_KEY, value); } catch { /* private mode */ }
+  };
+  // Port names or their descriptions, where an SNMP device gave both; remembered in this browser.
+  const [portSource, setPortSource] = useState<PortSource>(() => {
+    try { const v = localStorage.getItem(PORT_SOURCE_KEY) as PortSource | null; return v && PORT_SOURCES.includes(v) ? v : 'name'; } catch { return 'name'; }
+  });
+  const choosePortSource = (value: string) => {
+    if (!PORT_SOURCES.includes(value as PortSource)) return;
+    setPortSource(value as PortSource);
+    try { localStorage.setItem(PORT_SOURCE_KEY, value); } catch { /* private mode */ }
   };
   // Every discovered neighbour, or network gear only, remembered in this browser.
   const [gearOnly, setGearOnly] = useState(() => { try { return localStorage.getItem(NEIGHBOURS_KEY) === 'gear'; } catch { return false; } });
@@ -364,8 +374,8 @@ export default function TopologyPage() {
 
   useEffect(() => {
     if (!view) return;
-    setEdges(view.edges.map((e) => toFlowEdge(e, anchors, colors, onDeleteEdge, canWrite, curved, ports)));
-  }, [view, anchors, colors, onDeleteEdge, canWrite, curved, ports, setEdges]);
+    setEdges(view.edges.map((e) => toFlowEdge(e, anchors, colors, onDeleteEdge, canWrite, curved, ports, portSource)));
+  }, [view, anchors, colors, onDeleteEdge, canWrite, curved, ports, portSource, setEdges]);
 
   // Curved links leaving one side of a card are spread along it, in the order
   // of where they go, so their lines and labels separate (#367). Worked out
@@ -604,9 +614,9 @@ export default function TopologyPage() {
               <ChevronUp className="w-3.5 h-3.5" />Collapse clients
             </button>
           )}
-          <DisplaySettings compact={compact} curved={curved} ports={ports} direction={direction}
+          <DisplaySettings compact={compact} curved={curved} ports={ports} portSource={portSource} direction={direction}
             neighbours={gearOnly ? 'gear' : 'all'} hiddenNeighbours={graph?.hiddenNeighbours ?? 0}
-            onCards={chooseCards} onLinks={chooseLinks} onPorts={choosePorts} onDirection={chooseDirection} onNeighbours={chooseNeighbours} />
+            onCards={chooseCards} onLinks={chooseLinks} onPorts={choosePorts} onPortSource={choosePortSource} onDirection={chooseDirection} onNeighbours={chooseNeighbours} />
           <div className="relative">
             <button className="btn-secondary flex items-center gap-2" onClick={() => setExportOpen((v) => !v)} disabled={exporting || !hasData}
               title="Save the whole map, as it's shown now, as an image">
