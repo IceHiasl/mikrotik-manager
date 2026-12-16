@@ -1,0 +1,129 @@
+name: Branch images
+
+# Test builds of a branch in this fork, as a download rather than a registry
+# push: the backend and nginx images for linux/amd64, saved with `docker save`
+# into one gzipped tarball attached to the run.
+#
+# The images carry the same names as the published ones, so after loading them
+# the GHCR compose file runs them as they are:
+#
+#   gunzip -c mikrotik-manager-<tag>-amd64.tar.gz | docker load
+#   # in .env: MTM_TAG=<tag>
+#   docker compose -f docker-compose.ghcr.yml up -d
+#
+# Don't `docker compose pull` with that tag: it isn't on GHCR. To go back,
+# remove MTM_TAG from .env, then pull and start as usual.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit to build (empty for the one this is run from)
+        required: false
+        default: ''
+  push:
+    branches: ['feat/**']
+
+concurrency:
+  group: branch-images-${{ inputs.ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  BACKEND_IMAGE: ghcr.io/2gt-media-group-llc/mikrotik-manager-backend
+  NGINX_IMAGE: ghcr.io/2gt-media-group-llc/mikrotik-manager-nginx
+
+jobs:
+  build:
+    name: Build and save images
+    runs-on: ubuntu-latest
+    # Only in this fork: upstream publishes from its own workflow.
+    if: github.repository == 'IceHiasl/mikrotik-manager'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      # The tag is the branch (or ref) name made safe for Docker: lower case,
+      # anything else a dash, at most 128 characters.
+      - name: Work out the tag
+        id: tag
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+        run: |
+          TAG=$(printf '%s' "$REF" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^[.-]+//' | cut -c1-128)
+          if [ -z "$TAG" ]; then echo "::error::No usable tag from '$REF'"; exit 1; fi
+          {
+            echo "tag=$TAG"
+            echo "file=mikrotik-manager-$TAG-amd64.tar.gz"
+            echo "sha=$(git rev-parse --short HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build backend
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ./backend
+          file: backend/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.BACKEND_IMAGE }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=branch-backend
+          cache-to: type=gha,mode=max,scope=branch-backend
+
+      - name: Build nginx
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: nginx/Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ${{ env.NGINX_IMAGE }}:${{ steps.tag.outputs.tag }}
+          cache-from: type=gha,scope=branch-nginx
+          cache-to: type=gha,mode=max,scope=branch-nginx
+
+      - name: Save both images
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          FILE: ${{ steps.tag.outputs.file }}
+        run: |
+          docker save "$BACKEND_IMAGE:$TAG" "$NGINX_IMAGE:$TAG" | gzip -1 > "$FILE"
+          ls -lh "$FILE"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.tag.outputs.file }}
+          path: ${{ steps.tag.outputs.file }}
+          # Already gzipped.
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: How to use it
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          FILE: ${{ steps.tag.outputs.file }}
+          SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          {
+            echo "## Images for \`$TAG\` (commit \`$SHA\`, linux/amd64)"
+            echo
+            echo "Download **$FILE** under Artifacts below (or \`gh run download ${{ github.run_id }}\`), then on the server:"
+            echo
+            echo '```sh'
+            echo "gunzip -c $FILE | docker load"
+            echo "# in .env:"
+            echo "MTM_TAG=$TAG"
+            echo "docker compose -f docker-compose.ghcr.yml up -d"
+            echo '```'
+            echo
+            echo "Don't \`docker compose pull\` with this tag: it isn't on GHCR. To go back, remove \`MTM_TAG\` from .env, then pull and start as usual."
+          } >> "$GITHUB_STEP_SUMMARY"
